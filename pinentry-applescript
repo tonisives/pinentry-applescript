@@ -1,0 +1,91 @@
+#!/bin/bash
+# Custom pinentry that delegates to AppleScript's display dialog.
+# gpg-agent invokes this and speaks the Assuan/pinentry protocol over stdio.
+
+LOG=/tmp/pinentry-applescript.log
+
+log() { echo "$(date '+%H:%M:%S') $*" >> "$LOG"; }
+
+echo "OK Pleased to meet you"
+
+DESC=""
+PROMPT="PIN:"
+
+applescript_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' '
+}
+
+percent_decode() {
+  printf '%b' "$(printf '%s' "$1" | sed 's/%/\\x/g')"
+}
+
+while IFS= read -r line; do
+  log "<- $line"
+  cmd="${line%% *}"
+  arg="${line#"$cmd"}"
+  arg="${arg# }"
+
+  case "$cmd" in
+    SETDESC)
+      DESC=$(percent_decode "$arg")
+      echo "OK"
+      ;;
+    SETPROMPT)
+      PROMPT=$(percent_decode "$arg")
+      echo "OK"
+      ;;
+    SETERROR|SETOK|SETCANCEL|SETNOTOK|SETTITLE|SETKEYINFO|SETREPEAT|SETREPEATERROR|SETQUALITYBAR|SETQUALITYBAR_TT|SETGENPIN|SETGENPIN_TT|OPTION|SETTIMEOUT|CLEARPASSPHRASE)
+      echo "OK"
+      ;;
+    GETINFO)
+      case "$arg" in
+        pid)     echo "D $$"; echo "OK" ;;
+        version) echo "D 1.0.0"; echo "OK" ;;
+        flavor)  echo "D applescript"; echo "OK" ;;
+        ttyinfo) echo "D - - -"; echo "OK" ;;
+        *)       echo "OK" ;;
+      esac
+      ;;
+    GETPIN)
+      d_esc=$(applescript_escape "$DESC")
+      p_esc=$(applescript_escape "$PROMPT")
+      [ -z "$d_esc" ] && d_esc="Enter PIN"
+      pin=$(osascript <<EOF 2>>"$LOG"
+try
+  tell application "System Events"
+    activate
+    set dlg to display dialog "$d_esc" default answer "" with hidden answer with title "$p_esc" buttons {"Cancel","OK"} default button "OK"
+    return text returned of dlg
+  end tell
+on error errMsg number errNum
+  if errNum is -128 then
+    return "__CANCELLED__"
+  else
+    return "__CANCELLED__"
+  end if
+end try
+EOF
+)
+      pin="${pin%$'\n'}"
+      if [ "$pin" = "__CANCELLED__" ] || [ -z "$pin" ]; then
+        echo "ERR 83886179 Operation cancelled"
+      else
+        encoded=$(printf '%s' "$pin" | sed -e 's/%/%25/g')
+        echo "D $encoded"
+        echo "OK"
+      fi
+      ;;
+    CONFIRM|MESSAGE)
+      echo "OK"
+      ;;
+    BYE)
+      echo "OK closing connection"
+      exit 0
+      ;;
+    "")
+      ;;
+    *)
+      echo "OK"
+      ;;
+  esac
+done
